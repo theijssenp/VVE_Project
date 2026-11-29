@@ -13,6 +13,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { API_BASIS, TOKEN_OPSLAG } from './tokens.js';
 import { GeheugenAccessToken } from './token-opslag.js';
+import { vveIdUitToken } from './start-route.js';
 import { EnkeleVerversing, metTijdslimiet } from './verversing.js';
 
 /**
@@ -94,6 +95,11 @@ export class AuthService {
   readonly mfaVereist = signal(false);
   /** Het profiel van de ingelogde gebruiker; `null` zolang het niet geladen is. */
   readonly profiel = signal<Profiel | null>(null);
+  /**
+   * De VvE die de server voor deze sessie als actief beschouwt (de
+   * `vve_id`-claim van het huidige access-token). Alleen voor de navigatie.
+   */
+  readonly actieveVveId = signal<string | null>(null);
   readonly klaar = computed(() => this.ingelogd() && !this.mfaVereist());
 
   accessToken(): string | null {
@@ -110,7 +116,7 @@ export class AuthService {
         { withCredentials: true },
       ),
     );
-    this.#access.zet(antwoord.accessToken);
+    this.#zetToken(antwoord.accessToken);
     this.ingelogd.set(true);
     this.mfaVereist.set(antwoord.mfaVereist === true);
   }
@@ -128,7 +134,7 @@ export class AuthService {
         { withCredentials: true },
       ),
     );
-    this.#access.zet(antwoord.accessToken);
+    this.#zetToken(antwoord.accessToken);
     this.mfaVereist.set(false);
   }
 
@@ -163,7 +169,7 @@ export class AuthService {
           { withCredentials: true },
         ),
       );
-      this.#access.zet(antwoord.accessToken);
+      this.#zetToken(antwoord.accessToken);
       this.ingelogd.set(true);
       return antwoord.accessToken;
     } catch {
@@ -175,13 +181,15 @@ export class AuthService {
   /**
    * Zorgt dat het access-token de actieve VvE draagt (spec §7.5 stap 2).
    *
-   * Neemt de eerste VvE uit het profiel (de applicatie kent nog geen
-   * VvE-wissel op de sessie) en vraagt de server om een nieuw access-token
-   * met `vve_id`-claim. Faalt dat — geen rol, onbekende VvE — dan blijft het
+   * Vraagt de server om een nieuw access-token met `vve_id`-claim; de server
+   * onthoudt de keuze op de sessie, zodat ook een ververst token hem draagt.
+   * Draagt het huidige token deze VvE al, dan gebeurt er niets. Faalt het —
+   * geen rol, onbekende VvE — dan blijft het
    * token zonder claim en weigert de server de tenant-scoped routes, zoals
    * bedoeld.
    */
   async kiesActieveVve(vveId: string): Promise<void> {
+    if (this.actieveVveId() === vveId) return;
     const antwoord = await firstValueFrom(
       this.#http.post<{ accessToken: string }>(
         `${this.#basis}/auth/actieve-vve`,
@@ -189,16 +197,7 @@ export class AuthService {
         { withCredentials: true },
       ),
     );
-    this.#access.zet(antwoord.accessToken);
-  }
-
-  /** Gemak voor het startscherm: de eerste VvE uit het profiel kiezen. */
-  async kiesActieveVveVanEerste(): Promise<void> {
-    const eerste = this.profiel()?.vves[0]?.vveId;
-    if (eerste === undefined) {
-      throw new Error('Geen VvE in het profiel om als actief te kiezen.');
-    }
-    await this.kiesActieveVve(eerste);
+    this.#zetToken(antwoord.accessToken);
   }
 
   async uitloggen(): Promise<void> {
@@ -259,8 +258,13 @@ export class AuthService {
     return firstValueFrom(this.#http.get<Apparaat[]>(`${this.#basis}/auth/apparaten`));
   }
 
+  #zetToken(token: string | null): void {
+    this.#access.zet(token);
+    this.actieveVveId.set(vveIdUitToken(token));
+  }
+
   #vergeet(): void {
-    this.#access.zet(null);
+    this.#zetToken(null);
     this.ingelogd.set(false);
     this.mfaVereist.set(false);
     this.profiel.set(null);

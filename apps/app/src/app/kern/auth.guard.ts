@@ -1,9 +1,14 @@
-/** Routebewaking — F11. Zonder sessie naar het inlogscherm; met openstaande MFA daarheen. */
+/**
+ * Routebewaking. Zonder sessie naar het inlogscherm, met openstaande MFA
+ * daarheen, en op een scherm dat niet bij iemands rol hoort naar zijn eigen
+ * startscherm. Welke rol waar hoort staat in `start-route.ts`; hier wordt het
+ * alleen toegepast.
+ */
 import { inject } from '@angular/core';
 import { Router, type CanActivateFn, type UrlTree } from '@angular/router';
 
 import { AuthService } from './auth.service.js';
-import { startRoute } from './start-route.js';
+import { kiesVve, startRoute, vvesMetRollen } from './start-route.js';
 
 export const vereistSessie: CanActivateFn = () => {
   const auth = inject(AuthService);
@@ -28,12 +33,7 @@ async function metProfiel(auth: AuthService): Promise<boolean> {
   }
 }
 
-/**
- * De beheeromgeving is alleen voor de applicatiebeheerder: daar worden VvE's
- * opgevoerd en beheerderswachtwoorden uitgereikt. Een VvE-beheerder die hier
- * komt, wordt naar zijn eigen startscherm gestuurd in plaats van naar een
- * formulier dat de server toch met 403 zou weigeren.
- */
+/** Alleen de applicatiebeheerder: VvE's opvoeren en beheerders uitrusten. */
 export const vereistApplicatiebeheerder: CanActivateFn = async (): Promise<boolean | UrlTree> => {
   const auth = inject(AuthService);
   const router = inject(Router);
@@ -43,17 +43,44 @@ export const vereistApplicatiebeheerder: CanActivateFn = async (): Promise<boole
 };
 
 /**
- * Het VvE-overzicht is voor wie werkelijk een lopende rol in een VvE heeft.
- * Zonder rol is er niets te tonen, dus dan naar het eigen startscherm.
+ * Laat door wie in een VvE de gevraagde soort rol heeft, en zorgt dat díé VvE
+ * actief is op de sessie vóór het scherm laadt. Zo hoeft geen enkel scherm
+ * zelf aan de actieve VvE te denken — dat vergeten was precies waarom het
+ * portaal nooit gegevens toonde.
+ *
+ * Een `?vve=`-parameter wint van de huidige keuze (de VvE-wisselaar en
+ * gedeelde links gebruiken hem); anders blijft de huidige VvE staan als die
+ * past, en wordt anders de eerste passende gekozen.
  */
-export const vereistVveRol: CanActivateFn = async (): Promise<boolean | UrlTree> => {
-  const auth = inject(AuthService);
-  const router = inject(Router);
-  if (!(await metProfiel(auth))) return router.createUrlTree(['/inloggen']);
-  const profiel = auth.profiel();
-  if (profiel !== null && profiel.vves.length > 0) return true;
-  return router.createUrlTree([startRoute(profiel)]);
-};
+function vereistRolIn(eis?: 'bestuur' | 'portaal'): CanActivateFn {
+  return async (route): Promise<boolean | UrlTree> => {
+    const auth = inject(AuthService);
+    const router = inject(Router);
+    if (!(await metProfiel(auth))) return router.createUrlTree(['/inloggen']);
+    const profiel = auth.profiel();
+    const vves = vvesMetRollen(profiel?.vves ?? []);
+    const voorkeur = route.queryParamMap.get('vve') ?? auth.actieveVveId();
+    const doel = kiesVve(vves, voorkeur, eis);
+    if (doel === null) return router.createUrlTree([startRoute(profiel)]);
+    try {
+      await auth.kiesActieveVve(doel.vveId);
+    } catch {
+      // De server weigert de VvE (rol net beëindigd?): opnieuw beginnen met
+      // een vers profiel in plaats van een scherm vol 403's.
+      await metProfiel(auth);
+      return router.createUrlTree([startRoute(auth.profiel())]);
+    }
+    return true;
+  };
+}
+
+/** Beheerschermen van een VvE: alleen voor bestuursrollen. */
+export const vereistBestuursrol = vereistRolIn('bestuur');
+
+/** Het eigenaarsportaal: alleen voor eigenaren en bewoners. */
+export const vereistPortaalrol = vereistRolIn('portaal');
+/** Elke rol in een VvE: bestuur, eigenaar of bewoner (bijv. de documenten). */
+export const vereistVveRol = vereistRolIn();
 
 /**
  * De wortelroute: stuur iedereen naar het scherm dat bij zijn rol hoort, in

@@ -14,7 +14,7 @@ Beheerapplicatie voor zelfbeherende Verenigingen van Eigenaren: volledige financ
 
 - **API:** NestJS 11 (TypeScript strict), Zod-validatie, Drizzle ORM
 - **Database:** PostgreSQL 16 met Row-Level Security (multi-tenant)
-- **Client:** Ionic 8 + Angular (PWA eerst, Capacitor native later)
+- **Client:** Angular 21, responsieve webclient voor telefoon en laptop (geen UI-bibliotheek; zie besluiten)
 - **Achtergrondtaken:** pg-boss (wachtrij in Postgres)
 - **Infra:** Docker Compose + Caddy (TLS/HSTS), single VPS
 - **Kwaliteit:** ESLint `strict-type-checked`, Prettier, Vitest + Testcontainers, CI via GitHub Actions
@@ -23,7 +23,7 @@ Beheerapplicatie voor zelfbeherende Verenigingen van Eigenaren: volledige financ
 
 ```
 apps/api          NestJS-API (modules per domein, guards, auth, tenant, audit)
-apps/app          Ionic-client (portaal eigenaren + beheerschermen)
+apps/app          Webclient (portaal eigenaren + beheerschermen, één schil)
 packages/domein   Pure TypeScript-domeinlogica — geen NestJS, geen I/O, geen Date.now()
 packages/contract Zod-schema's, gedeeld tussen API en client
 infra             docker-compose, Dockerfile, Caddyfile, migratierunner

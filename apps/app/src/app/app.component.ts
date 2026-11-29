@@ -1,10 +1,11 @@
-import { Component } from '@angular/core';
-import { IonApp, IonRouterOutlet } from '@ionic/angular';
+import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { RouterOutlet } from '@angular/router';
 
 @Component({
   selector: 'vve-root',
   standalone: true,
-  imports: [IonApp, IonRouterOutlet],
-  template: `<ion-app><ion-router-outlet></ion-router-outlet></ion-app>`,
+  imports: [RouterOutlet],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<router-outlet />`,
 })
 export class AppComponent {}

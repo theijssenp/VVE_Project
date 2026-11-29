@@ -2474,3 +2474,62 @@ maakt en een kascommissielid alleen leest. Dat is een eigen blok waard, met
 tests per rol; het meeliften op een blok over eigenaarstoegang zou die
 scheiding ongetest en ongezien invoeren. De eigenaar/bewoner-grens moest nú,
 omdat er eigenaarsaccounts uitgedeeld gaan worden.
+
+## Van Ionic naar een responsieve webclient
+
+**Besluit.** De client laat Ionic los en is een gewone Angular-website die op
+telefoon en laptop werkt: één schil met een zijbalk vanaf 900px en een tabbalk
+onderin op kleinere schermen. Er is geen UI-bibliotheek; de vormgeving staat in
+`apps/app/src/styles.css` als tokens (licht en donker) plus een handvol
+klassen. Dit wijkt af van §7.8/§9 van de spec ("Ionic-client", Capacitor
+later).
+
+**Waarom.** Gebruikers vonden de juiste schermen niet. Dat lag maar deels aan
+Ionic: elk scherm was een doodlopend eind met knoppen onderaan, zonder menu.
+Ionic voegde voor een website vooral gewicht en eigen gedrag toe (shadow-DOM
+die Enter-om-te-versturen brak, mobiele componenten op een laptop). Native
+apps staan niet op de planning; een responsieve site met een fatsoenlijke
+tabbalk dekt de telefoon.
+
+**Gevonden en opgelost bij de ombouw.**
+
+- _Eigenaren kwamen op het beheerscherm._ Ook een eigenaar heeft een
+  `rol_toewijzing` (`rol: 'eigenaar'`). De oude regel "heeft een VvE-rol →
+  `/vve`" stuurde dus iedereen naar het beheerdersoverzicht, waar de server
+  403 gaf. `start-route.ts` onderscheidt nu bestuursrollen (gelijk aan
+  `VOLLEDIGE_ROLLEN` in de API) en portaalrollen.
+- _Het portaal bleef leeg._ `/portaal` is tenant-scoped, maar het scherm koos
+  nooit een actieve VvE. De routebewaking (`vereistBestuursrol`,
+  `vereistPortaalrol`) zet nu de passende VvE actief vóór een scherm laadt.
+- _Bestuurders konden hun eigen woning niet zien._ Het menu wordt per actieve
+  VvE uit dezelfde regels opgebouwd als de bewaking (`navigatie()`); wie zowel
+  bestuurt als eigenaar is, krijgt beide. Met meer VvE's verschijnt een
+  wisselaar in de kop.
+- Gegevens, tweede factor en apparaten staan voor elke rol op `/account`
+  (was: verspreid; `/beveiliging` verwijst door).
+
+**Zoneless.** Angular 21 draait zonder zone.js; die polyfill is verwijderd.
+Formulieren gebruiken gewone velden met ngModel; waar zo'n veld na een
+serveraanroep wordt gevuld, vraagt het scherm zelf om hertekening
+(`markForCheck`).
+
+**Terugdraaien.** Als native apps toch nodig worden, kan Capacitor deze
+webclient inpakken; alleen de `TOKEN_OPSLAG`-provider verandert dan.
+
+**Nog open.** Het profiel draagt `wachtwoordWijzigenVerplicht`, maar de API
+heeft geen endpoint om het wachtwoord te wijzigen. Een eigenaar met een
+uitgereikt wachtwoord kan het dus nog niet zelf veranderen.
+
+## Eigenaren en bewoners mogen documenten lezen (29-11-2026)
+
+De rechtenset van `eigenaar` en `bewoner` was beperkt tot het portaal, waardoor zij
+`GET /documenten` niet konden aanroepen. AC3.2 wil juist dat leden de stukken met
+zichtbaarheid `alle_leden` zien, en huurders de stukken voor `bewoners`. Beide rollen
+krijgen daarom `document.lezen`. Welk document iemand ziet, blijft bepaald door
+`zichtBepalerVanRollen`. Uploaden (`document.wijzigen`) blijft bij het bestuur.
+
+De API heeft eigen bodyparsers gekregen: `/api/documenten` accepteert JSON tot 35 MB
+(25 MB als base64), de rest houdt de standaardlimiet van 100 kB.
+
+Zolang er geen vergadermodule is (M11), zijn de documenten de plek voor agenda's en
+notulen. Bij M11 worden ze aan de vergadering gekoppeld (AC3.4, AC11.6).

@@ -1,149 +1,186 @@
 /**
- * Startscherm van de VvE-beheerder — de schil waar iemand met een lopende
- * beheerrol na het inloggen uitkomt.
+ * Startscherm van het bestuur van de actieve VvE.
  *
- * Nadrukkelijk niet de beheeromgeving (`/beheer`): daar worden VvE's opgevoerd
- * en beheerderswachtwoorden uitgereikt, en dat is voorbehouden aan de
- * applicatiebeheerder.
- *
- * De spec (§9) wil hier op termijn een actielijst en geen leeg dashboard:
- * openstaande posten boven een drempel, ongematchte banktransacties,
- * verlopende polissen, ALV zonder notulen, een niet-afgesloten boekjaar, een
- * dotatie onder de wettelijke norm, mandaten met stornos. Geen van die
- * gegevens bestaat nu — eenheden komen in V02, de financiële blokken daarna.
- * Daarom toont dit scherm wat er werkelijk is en zegt het er eerlijk bij wat
- * nog volgt, in plaats van lege tegels met nullen te tonen die suggereren dat
- * er niets aan de hand is.
+ * De spec (§9) wil hier op termijn een actielijst: openstaande posten,
+ * ongematchte banktransacties, verlopende polissen, ALV zonder notulen. Die
+ * gegevens hebben nog geen scherm. Wat er wél is: de stand van de
+ * wooneenheden — en precies daar zit nu het werk (breukdelen compleet maken,
+ * eigenaren toegang geven). Dat staat hier dus als actie, met cijfers.
  */
-import { Component, computed, inject, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
-import {
-  IonBadge,
-  IonButton,
-  IonCard,
-  IonCardContent,
-  IonCardHeader,
-  IonCardSubtitle,
-  IonCardTitle,
-  IonContent,
-  IonHeader,
-  IonItem,
-  IonLabel,
-  IonList,
-  IonNote,
-  IonTitle,
-  IonToolbar,
-} from '@ionic/angular';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import { AuthService } from '../kern/auth.service.js';
-
-const MAANDEN = [
-  'januari',
-  'februari',
-  'maart',
-  'april',
-  'mei',
-  'juni',
-  'juli',
-  'augustus',
-  'september',
-  'oktober',
-  'november',
-  'december',
-];
+import type { ApiFout } from '../kern/fout.js';
+import { kiesVve, rolLabel, vvesMetRollen } from '../kern/start-route.js';
+import { FoutMeldingComponent } from '../ui/fout-melding.component.js';
+import { IcoonComponent } from '../ui/icoon.component.js';
+import { maandNaam } from '../ui/opmaak.js';
+import { EenhedenService, type EenhedenOverzicht } from './eenheden.service.js';
 
 @Component({
   selector: 'vve-overzicht',
   standalone: true,
-  imports: [
-    RouterLink,
-    IonBadge,
-    IonButton,
-    IonCard,
-    IonCardContent,
-    IonCardHeader,
-    IonCardSubtitle,
-    IonCardTitle,
-    IonContent,
-    IonHeader,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonNote,
-    IonTitle,
-    IonToolbar,
-  ],
+  imports: [RouterLink, FoutMeldingComponent, IcoonComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <ion-header
-      ><ion-toolbar><ion-title>Mijn VvE</ion-title></ion-toolbar></ion-header
-    >
-    <ion-content class="ion-padding">
-      @if (profiel(); as p) {
-        <p>Welkom {{ p.naam }}.</p>
+    <div class="pagina">
+      @if (vve(); as v) {
+        <div class="pagina-kop">
+          <div>
+            <h1>{{ v.naam }}</h1>
+            <p class="zacht">
+              {{ v.plaats ?? 'Plaats onbekend' }} · boekjaar begint in
+              {{ maandNaam(v.boekjaarStartmaand) }}
+            </p>
+          </div>
+          <span class="badge" [class.badge-goed]="v.status === 'actief'">
+            {{ v.status === 'actief' ? 'Actief' : 'Gearchiveerd' }}
+          </span>
+        </div>
       }
 
-      @for (v of vves(); track v.vveId) {
-        <ion-card>
-          <ion-card-header>
-            <ion-card-title>{{ v.naam }}</ion-card-title>
-            <ion-card-subtitle>
-              {{ v.plaats ?? 'plaats onbekend' }} · uw rol: {{ v.rol }}
-            </ion-card-subtitle>
-          </ion-card-header>
-          <ion-card-content>
-            <ion-list>
-              <ion-item>
-                <ion-label>
-                  <h3>Boekjaar</h3>
-                  <p>begint in {{ maand(v.boekjaarStartmaand) }}</p>
-                </ion-label>
-                <ion-badge slot="end" [color]="v.status === 'actief' ? 'success' : 'medium'">
-                  {{ v.status }}
-                </ion-badge>
-              </ion-item>
-            </ion-list>
+      <vve-fout [fout]="fout()" />
 
-            @if (v.status === 'gearchiveerd') {
-              <ion-note color="warning">
-                Deze VvE is gearchiveerd. Neem contact op met de applicatiebeheerder om hem weer
-                actief te maken.
-              </ion-note>
-            }
+      @if (eenheden(); as o) {
+        <div class="raster">
+          <div class="kaart">
+            <div class="zacht klein">Wooneenheden</div>
+            <div class="kerncijfer">{{ o.eenheden.length }}</div>
+          </div>
+          <div class="kaart">
+            <div class="zacht klein">Zonder eigenaar met toegang</div>
+            <div class="kerncijfer">{{ zonderEigenaar() }}</div>
+          </div>
+          <div class="kaart">
+            <div class="zacht klein">Breukdelen ingevoerd</div>
+            <div class="kerncijfer">
+              {{ o.somTeller }}<span class="zacht" style="font-size: 1rem"> / {{ o.noemer }}</span>
+            </div>
+          </div>
+        </div>
 
-            <ion-button expand="block" routerLink="/vve/eenheden" [queryParams]="{ vve: v.vveId }">
-              Wooneenheden
-            </ion-button>
-          </ion-card-content>
-        </ion-card>
-      } @empty {
-        <p>Er is geen VvE aan uw account gekoppeld.</p>
+        <section class="sectie" aria-labelledby="kop-acties">
+          <h2 id="kop-acties">Te doen</h2>
+          @if (acties().length > 0) {
+            <div class="kaart">
+              <ul class="lijst">
+                @for (a of acties(); track a.tekst) {
+                  <li class="regel">
+                    <span><span class="badge badge-let-op">Let op</span>&nbsp; {{ a.tekst }}</span>
+                    <a class="knop knop-tweede knop-klein" routerLink="/vve/eenheden">{{
+                      a.knop
+                    }}</a>
+                  </li>
+                }
+              </ul>
+            </div>
+          } @else {
+            <div class="melding melding-goed" role="status">
+              <p>Alle wooneenheden zijn ingevoerd en hebben een eigenaar met toegang.</p>
+            </div>
+          }
+        </section>
+      } @else if (!fout()) {
+        <p class="zacht" role="status">Gegevens worden geladen…</p>
       }
 
-      <ion-note>
-        De actielijst van dit scherm — openstaande posten, ongematchte banktransacties, verlopende
-        polissen, ALV zonder notulen — volgt zodra de bijbehorende onderdelen gebouwd zijn. Wat u
-        hier ziet, is alles wat er nu werkelijk over uw VvE is vastgelegd.
-      </ion-note>
+      <section class="sectie" aria-labelledby="kop-snel">
+        <h2 id="kop-snel">Beheren</h2>
+        <div class="raster">
+          <a class="kaart tegel" routerLink="/vve/eenheden">
+            <span class="tegel-icoon"><vve-icoon naam="eenheden" /></span>
+            <span style="flex: 1">
+              <strong>Wooneenheden en eigenaren</strong><br />
+              <span class="zacht klein">Eenheden toevoegen, eigenaren toegang geven</span>
+            </span>
+            <vve-icoon naam="pijl-rechts" />
+          </a>
+          <a class="kaart tegel" routerLink="/vve/bijdragen">
+            <span class="tegel-icoon"><vve-icoon naam="euro" /></span>
+            <span style="flex: 1">
+              <strong>Bijdragen</strong><br />
+              <span class="zacht klein">Bedragen per eenheid vaststellen</span>
+            </span>
+            <vve-icoon naam="pijl-rechts" />
+          </a>
+          <a class="kaart tegel" routerLink="/documenten">
+            <span class="tegel-icoon"><vve-icoon naam="document" /></span>
+            <span style="flex: 1">
+              <strong>Documenten</strong><br />
+              <span class="zacht klein">Notulen, agenda's en reglementen delen</span>
+            </span>
+            <vve-icoon naam="pijl-rechts" />
+          </a>
+          @if (vve()?.portaal) {
+            <a class="kaart tegel" routerLink="/portaal">
+              <span class="tegel-icoon"><vve-icoon naam="huis" /></span>
+              <span style="flex: 1">
+                <strong>Mijn woning</strong><br />
+                <span class="zacht klein">Zoals eigenaren het zien</span>
+              </span>
+              <vve-icoon naam="pijl-rechts" />
+            </a>
+          }
+        </div>
+      </section>
 
-      <ion-button expand="block" fill="outline" routerLink="/beveiliging">Beveiliging</ion-button>
-      <ion-button expand="block" fill="outline" (click)="uitloggen()">Uitloggen</ion-button>
-    </ion-content>
+      <p class="zacht klein sectie">
+        Nota's, bankimport, begroting en het plannen van vergaderingen krijgen hier een plek zodra
+        die schermen gebouwd zijn. U bent ingelogd als {{ rollen() }}.
+      </p>
+    </div>
   `,
 })
 export class VveOverzichtPage {
   readonly #auth = inject(AuthService);
-  readonly #router = inject(Router);
+  readonly #eenheden = inject(EenhedenService);
 
-  readonly profiel = this.#auth.profiel;
-  readonly vves = computed(() => this.profiel()?.vves ?? []);
-  readonly bezig = signal(false);
+  readonly vve = computed(() =>
+    kiesVve(vvesMetRollen(this.#auth.profiel()?.vves ?? []), this.#auth.actieveVveId()),
+  );
+  readonly rollen = computed(() =>
+    (this.vve()?.rollen ?? []).map(rolLabel).join(', ').toLowerCase(),
+  );
+  readonly eenheden = signal<EenhedenOverzicht | null>(null);
+  readonly fout = signal<ApiFout | null>(null);
+  readonly maandNaam = maandNaam;
 
-  maand(nummer: number): string {
-    return MAANDEN[nummer - 1] ?? `maand ${String(nummer)}`;
+  readonly zonderEigenaar = computed(
+    () => this.eenheden()?.eenheden.filter((e) => e.eigenaren.length === 0).length ?? 0,
+  );
+
+  readonly acties = computed(() => {
+    const o = this.eenheden();
+    if (o === null) return [];
+    const lijst: { tekst: string; knop: string }[] = [];
+    if (o.eenheden.length === 0) {
+      lijst.push({ tekst: 'Er zijn nog geen wooneenheden ingevoerd.', knop: 'Eenheid toevoegen' });
+    } else if (o.verschil !== 0) {
+      lijst.push({
+        tekst: `De breukdelen tellen op tot ${String(o.somTeller)} van de ${String(o.noemer)}; er ontbreken eenheden of de splitsingsakte is niet volledig overgenomen.`,
+        knop: 'Bekijken',
+      });
+    }
+    const zonder = this.zonderEigenaar();
+    if (zonder > 0) {
+      lijst.push({
+        tekst: `${String(zonder)} ${zonder === 1 ? 'eenheid heeft' : 'eenheden hebben'} nog geen eigenaar met toegang.`,
+        knop: 'Eigenaren toevoegen',
+      });
+    }
+    return lijst;
+  });
+
+  constructor() {
+    void this.#laad();
   }
 
-  async uitloggen(): Promise<void> {
-    await this.#auth.uitloggen();
-    await this.#router.navigate(['/inloggen']);
+  async #laad(): Promise<void> {
+    try {
+      this.eenheden.set(await this.#eenheden.lijst());
+    } catch (e: unknown) {
+      this.fout.set(e as ApiFout);
+    }
   }
 }

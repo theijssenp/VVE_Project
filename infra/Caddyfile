@@ -15,7 +15,7 @@
 
 	# Beveiligingsheaders die niet van TLS afhangen (spec §8.2). Strict-Transport-Security
 	# en de Content-Security-Policy volgen bij de productie-omschakeling naar https:
-	# HSTS over plain HTTP heeft geen effect, en de CSP hangt af van de Ionic-bundel (F11).
+	# HSTS over plain HTTP heeft geen effect, en de CSP hangt af van de clientbundel (F11).
 	header {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"

@@ -46,8 +46,8 @@ jobs:
       - name: Build
         run: npm run build
 
-      # F11: de Ionic-client heeft een eigen bouwpijplijn (Angular), los van tsc -b.
-      - name: Build client (Ionic)
+      # F11: de webclient heeft een eigen bouwpijplijn (Angular), los van tsc -b.
+      - name: Build client
         run: npm run build:app
 
       # F02: de compose-file syntactisch valideren met het voorbeeld-env-bestand.

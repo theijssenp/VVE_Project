@@ -16,7 +16,6 @@
             "browser": "src/main.ts",
             "index": "src/index.html",
             "tsConfig": "tsconfig.app.json",
-            "polyfills": ["zone.js"],
             "styles": ["src/styles.css"],
             "assets": []
           },

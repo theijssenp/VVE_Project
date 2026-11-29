@@ -1,374 +1,444 @@
 /**
- * Wooneenheden-scherm van de VvE-beheerder — blok V02 (M2 · AC2.1–2.3).
+ * Wooneenheden van de actieve VvE — blok V02 (M2 · AC2.1–2.3).
  *
- * Toont de eenheden van de actieve VvE met hun breukdelen en eigenaren, en
- * de AC2.3-somcontrole: de som van de tellers naast de noemer, met het
- * verschil. Afwijkend is een waarschuwing (geel), geen blokkade — de
- * beheerder kan gewoon doorwerken; misschien zijn nog niet alle eenheden
- * ingevoerd.
+ * Eén tabel (op de telefoon één kaart per eenheid) met breukdeel en
+ * eigenaren, en per eenheid de knop om een eigenaar toegang te geven. De
+ * formulieren staan in een dialoog, zodat de lijst niet onder een lang
+ * formulier verdwijnt.
  *
- * De actieve VvE komt uit het access-token: bij het openen vraagt de
- * AuthService de server om een token met `vve_id`-claim, waarna de
- * eenheden-endpoints hun data leveren. Welke VvE dat is, staat in de
- * query-parameter `vve` die het startscherm meegeeft; ontbreekt die, dan is
- * het de eerste VvE uit het profiel.
+ * De AC2.3-somcontrole staat bovenaan in gewone taal. Afwijkend is een
+ * waarschuwing, geen blokkade: misschien zijn nog niet alle eenheden
+ * ingevoerd. De actieve VvE regelt de routebewaking (`vereistBestuursrol`).
  */
-import { Component, inject, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
-import {
-  IonBackButton,
-  IonButton,
-  IonButtons,
-  IonCard,
-  IonCardContent,
-  IonCheckbox,
-  IonCardHeader,
-  IonCardSubtitle,
-  IonCardTitle,
-  IonContent,
-  IonHeader,
-  IonInput,
-  IonItem,
-  IonLabel,
-  IonList,
-  IonNote,
-  IonSelect,
-  IonSelectOption,
-  IonText,
-  IonTitle,
-  IonToolbar,
-} from '@ionic/angular';
 
 import type { ApiFout } from '../kern/fout.js';
-import { AuthService } from '../kern/auth.service.js';
+import { DialoogComponent } from '../ui/dialoog.component.js';
+import { FoutMeldingComponent } from '../ui/fout-melding.component.js';
+import { GeheimComponent } from '../ui/geheim.component.js';
+import { IcoonComponent } from '../ui/icoon.component.js';
+import { zonderLeeg } from '../ui/opmaak.js';
 import {
+  type Eenheid,
   EenhedenService,
   type EenhedenOverzicht,
   type EenheidInvoer,
   type EigenaarAccountInvoer,
 } from './eenheden.service.js';
 
-const TYPEN = ['woning', 'parkeerplaats', 'berging', 'bedrijfsruimte', 'gemeenschappelijk'];
+const TYPEN = [
+  { waarde: 'woning', label: 'Woning' },
+  { waarde: 'parkeerplaats', label: 'Parkeerplaats' },
+  { waarde: 'berging', label: 'Berging' },
+  { waarde: 'bedrijfsruimte', label: 'Bedrijfsruimte' },
+  { waarde: 'gemeenschappelijk', label: 'Gemeenschappelijk' },
+];
 
-function leegInvoer(): EenheidInvoer {
-  return { code: '', type: 'woning' };
+interface EenheidFormulier {
+  code: string;
+  type: string;
+  gebouwNaam: string;
+  breukdeelTeller: number | null;
+  breukdeelNoemer: number | null;
+  oppervlakteM2: number | null;
+}
+
+function leegEenheid(): EenheidFormulier {
+  return {
+    code: '',
+    type: 'woning',
+    gebouwNaam: '',
+    breukdeelTeller: null,
+    breukdeelNoemer: null,
+    oppervlakteM2: null,
+  };
 }
 
 function leegEigenaar(): EigenaarAccountInvoer {
-  return { email: '', achternaam: '', wachtwoord: '', aandeelPromille: 1000 };
+  return {
+    email: '',
+    achternaam: '',
+    voornaam: '',
+    wachtwoord: '',
+    aandeelPromille: 1000,
+    isPrimairContact: true,
+  };
 }
 
 @Component({
   selector: 'vve-eenheden',
   standalone: true,
-  imports: [
-    FormsModule,
-    IonBackButton,
-    IonButton,
-    IonButtons,
-    IonCard,
-    IonCardContent,
-    IonCheckbox,
-    IonCardHeader,
-    IonCardSubtitle,
-    IonCardTitle,
-    IonContent,
-    IonHeader,
-    IonInput,
-    IonItem,
-    IonLabel,
-    IonList,
-    IonNote,
-    IonSelect,
-    IonSelectOption,
-    IonText,
-    IonTitle,
-    IonToolbar,
-  ],
+  imports: [FormsModule, DialoogComponent, FoutMeldingComponent, GeheimComponent, IcoonComponent],
   template: `
-    <ion-header>
-      <ion-toolbar>
-        <ion-buttons slot="start"
-          ><ion-back-button defaultHref="/vve"></ion-back-button
-        ></ion-buttons>
-        <ion-title>Wooneenheden</ion-title>
-      </ion-toolbar>
-    </ion-header>
-    <ion-content class="ion-padding">
-      @if (fout(); as f) {
-        <ion-text color="danger"
-          ><p>{{ f.melding }}</p></ion-text
+    <div class="pagina">
+      <div class="pagina-kop">
+        <div>
+          <h1>Wooneenheden</h1>
+          <p class="zacht">Eenheden, breukdelen en wie er eigenaar is.</p>
+        </div>
+        <button type="button" class="knop" (click)="openEenheid()">
+          <vve-icoon naam="plus" [maat]="18" /> Eenheid toevoegen
+        </button>
+      </div>
+
+      <vve-fout [fout]="fout()" />
+
+      @if (uitgereikt(); as u) {
+        <vve-geheim
+          [titel]="'Toegang aangemaakt voor ' + u.code"
+          [regels]="[
+            { label: 'Gebruikersnaam', waarde: u.email },
+            { label: 'Wachtwoord', waarde: u.wachtwoord },
+          ]"
+          (sluiten)="uitgereikt.set(null)"
         >
+          <p>
+            Geef dit persoonlijk door aan de eigenaar. Het wachtwoord wordt hierna niet meer
+            getoond; kwijt is kwijt — dan maakt u opnieuw toegang aan.
+          </p>
+        </vve-geheim>
       }
 
       @if (overzicht(); as o) {
-        @if (o.verschil !== 0) {
-          <ion-note color="warning">
-            AC2.3-waarschuwing: de som van de breukdelen is {{ o.somTeller }} van de noemer
-            {{ o.noemer }} — verschil {{ o.verschil }}. Dit blokkeert niets, maar de splitsingsakte
-            is (nog) niet volledig ingevoerd.
-          </ion-note>
-        } @else {
-          <ion-note color="success">Breukdelen sluiten: {{ o.somTeller }}/{{ o.noemer }}.</ion-note>
+        @if (o.eenheden.length > 0) {
+          @if (o.verschil === 0) {
+            <div class="melding melding-goed" role="status">
+              <p>De breukdelen zijn compleet: samen {{ o.somTeller }}/{{ o.noemer }}.</p>
+            </div>
+          } @else {
+            <div class="melding melding-let-op" role="status">
+              <p>
+                <strong>De breukdelen tellen nog niet op.</strong> Ingevoerd: {{ o.somTeller }} van
+                {{ o.noemer }} ({{
+                  o.verschil > 0 ? o.verschil + ' te veel' : -o.verschil + ' te weinig'
+                }}). Controleer of alle eenheden uit de splitsingsakte zijn ingevoerd. U kunt gewoon
+                doorwerken.
+              </p>
+            </div>
+          }
         }
 
-        @for (e of o.eenheden; track e.id) {
-          <ion-card>
-            <ion-card-header>
-              <ion-card-title>{{ e.code }}</ion-card-title>
-              <ion-card-subtitle
-                >{{ e.type }}{{ e.gebouwNaam ? ' · ' + e.gebouwNaam : '' }}</ion-card-subtitle
-              >
-            </ion-card-header>
-            <ion-card-content>
-              <ion-list>
-                <ion-item>
-                  <ion-label>
-                    <h3>Breukdeel</h3>
-                    <p>{{ e.breukdeelTeller }}/{{ e.breukdeelNoemer }} · {{ e.stemmen }} stemmen</p>
-                  </ion-label>
-                </ion-item>
-                <ion-item>
-                  <ion-label>
-                    <h3>Oppervlakte</h3>
-                    <p>{{ e.oppervlakteM2 ?? 'onbekend' }} m²</p>
-                  </ion-label>
-                </ion-item>
-                <ion-item>
-                  <ion-label>
-                    <h3>Eigenaren</h3>
-                    @for (a of e.eigenaren; track a.persoonId) {
-                      <p>
-                        {{ a.naam }} ({{ a.aandeelPromille }}‰)
-                        {{ a.isPrimairContact ? '· primair contact' : '' }}
-                      </p>
-                    } @empty {
-                      <p>nog niet gekoppeld</p>
-                    }
-                  </ion-label>
-                </ion-item>
-              </ion-list>
-
-              @if (uitgereikt(); as u) {
-                @if (u.eenheidId === e.id) {
-                  <!--
-                    De inloggegevens staan hier één keer, want ze zijn nergens
-                    anders op te halen: er gaat geen mail uit zolang SMTP niet
-                    werkt, en het wachtwoord is in de database alleen als hash
-                    aanwezig. Kwijt is kwijt — dan opnieuw uitreiken.
-                  -->
-                  <ion-note color="success">
-                    <p>
-                      <strong>Toegang aangemaakt voor {{ e.code }}.</strong>
-                    </p>
-                    <p>Gebruikersnaam: {{ u.email }}</p>
-                    <p>Wachtwoord: {{ u.wachtwoord }}</p>
-                    <p>
-                      Geef dit persoonlijk door. Het wordt hierna niet meer getoond en de eigenaar
-                      moet het bij de eerste inlog zelf wijzigen.
-                    </p>
-                  </ion-note>
-                }
-              }
-
-              @if (openEenheidId() === e.id) {
-                <form (ngSubmit)="geefToegang(e.id)">
-                  <ion-input
-                    label="E-mailadres van de eigenaar"
-                    labelPlacement="stacked"
-                    fill="outline"
-                    type="email"
-                    [name]="'email-' + e.id"
-                    [ngModel]="eigenaarModel().email"
-                    (ngModelChange)="zetEigenaarVeld('email', $event)"
-                    required
-                  ></ion-input>
-                  <ion-input
-                    label="Achternaam"
-                    labelPlacement="stacked"
-                    fill="outline"
-                    [name]="'achternaam-' + e.id"
-                    [ngModel]="eigenaarModel().achternaam"
-                    (ngModelChange)="zetEigenaarVeld('achternaam', $event)"
-                    required
-                  ></ion-input>
-                  <ion-input
-                    label="Voornaam (optioneel)"
-                    labelPlacement="stacked"
-                    fill="outline"
-                    [name]="'voornaam-' + e.id"
-                    [ngModel]="eigenaarModel().voornaam"
-                    (ngModelChange)="zetEigenaarVeld('voornaam', $event)"
-                  ></ion-input>
-                  <ion-input
-                    label="Wachtwoord"
-                    labelPlacement="stacked"
-                    fill="outline"
-                    [name]="'wachtwoord-' + e.id"
-                    [ngModel]="eigenaarModel().wachtwoord"
-                    (ngModelChange)="zetEigenaarVeld('wachtwoord', $event)"
-                    required
-                  ></ion-input>
-                  <ion-button size="small" fill="clear" type="button" (click)="nieuwVoorstel()">
-                    Ander wachtwoord voorstellen
-                  </ion-button>
-                  <ion-input
-                    label="Aandeel in promille"
-                    labelPlacement="stacked"
-                    fill="outline"
-                    type="number"
-                    [name]="'aandeel-' + e.id"
-                    [ngModel]="eigenaarModel().aandeelPromille"
-                    (ngModelChange)="zetEigenaarVeld('aandeelPromille', $event)"
-                  ></ion-input>
-                  <ion-item>
-                    <ion-checkbox
-                      [name]="'primair-' + e.id"
-                      [ngModel]="eigenaarModel().isPrimairContact"
-                      (ngModelChange)="zetEigenaarVeld('isPrimairContact', $event)"
+        <div class="tabel-houder">
+          <table class="tabel">
+            <thead>
+              <tr>
+                <th scope="col">Eenheid</th>
+                <th scope="col">Breukdeel</th>
+                <th scope="col">Oppervlakte</th>
+                <th scope="col">Eigenaren</th>
+                <th scope="col"><span class="visueel-verborgen">Acties</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (e of o.eenheden; track e.id) {
+                <tr>
+                  <td class="hoofd">
+                    {{ e.code }}
+                    <div class="zacht klein" style="font-weight: 400">
+                      {{ typeLabel(e.type) }}{{ e.gebouwNaam ? ' · ' + e.gebouwNaam : '' }}
+                    </div>
+                  </td>
+                  <td data-label="Breukdeel">
+                    <span
+                      >{{ e.breukdeelTeller }}/{{ e.breukdeelNoemer }}
+                      <span class="zacht klein"
+                        >· {{ e.stemmen }} {{ e.stemmen === 1 ? 'stem' : 'stemmen' }}</span
+                      ></span
                     >
-                      Primair contact voor de nota's
-                    </ion-checkbox>
-                  </ion-item>
-                  <ion-button expand="block" [disabled]="bezig()" type="submit">
-                    Toegang aanmaken
-                  </ion-button>
-                  <ion-button expand="block" fill="clear" type="button" (click)="sluitFormulier()">
-                    Annuleren
-                  </ion-button>
-                </form>
-              } @else {
-                <ion-button expand="block" fill="outline" (click)="openFormulier(e.id)">
-                  Eigenaar toegang geven
-                </ion-button>
+                  </td>
+                  <td data-label="Oppervlakte">
+                    {{ e.oppervlakteM2 !== null ? e.oppervlakteM2 + ' m²' : '—' }}
+                  </td>
+                  <td data-label="Eigenaren">
+                    <span>
+                      @for (a of e.eigenaren; track a.persoonId) {
+                        <div>
+                          {{ a.naam }}
+                          @if (a.aandeelPromille !== 1000) {
+                            <span class="zacht klein">({{ a.aandeelPromille / 10 }}%)</span>
+                          }
+                          @if (a.isPrimairContact) {
+                            <span class="badge" style="margin-left: 4px">ontvangt nota's</span>
+                          }
+                        </div>
+                      } @empty {
+                        <span class="badge badge-let-op">Nog geen eigenaar</span>
+                      }
+                    </span>
+                  </td>
+                  <td class="acties rechts">
+                    <button
+                      type="button"
+                      class="knop knop-tweede knop-klein"
+                      (click)="openEigenaar(e)"
+                    >
+                      <vve-icoon naam="plus" [maat]="16" /> Eigenaar
+                    </button>
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="5" class="leeg">
+                    Nog geen eenheden. Begin met "Eenheid toevoegen" en neem de gegevens over uit de
+                    splitsingsakte.
+                  </td>
+                </tr>
               }
-            </ion-card-content>
-          </ion-card>
-        } @empty {
-          <p>Nog geen eenheden ingevoerd.</p>
-        }
+            </tbody>
+          </table>
+        </div>
+      } @else if (!fout()) {
+        <p class="zacht" role="status">Gegevens worden geladen…</p>
       }
+    </div>
 
-      <h2>Nieuwe eenheid</h2>
-      <form (ngSubmit)="maakEenheid()">
-        <ion-input
-          label="Code (bijv. A-12)"
-          labelPlacement="stacked"
-          fill="outline"
-          name="code"
-          [(ngModel)]="invoerModel.code"
-          required
-        ></ion-input>
-        <ion-item>
-          <ion-select
-            label="Type"
-            labelPlacement="stacked"
-            name="type"
-            [(ngModel)]="invoerModel.type"
-          >
-            @for (t of typen; track t) {
-              <ion-select-option [value]="t">{{ t }}</ion-select-option>
-            }
-          </ion-select>
-        </ion-item>
-        <ion-input
-          label="Gebouw/blok (optioneel)"
-          labelPlacement="stacked"
-          fill="outline"
-          name="gebouwNaam"
-          [(ngModel)]="invoerModel.gebouwNaam"
-        ></ion-input>
-        <ion-input
-          label="Breukdeel teller"
-          labelPlacement="stacked"
-          fill="outline"
-          type="number"
-          name="breukdeelTeller"
-          [(ngModel)]="invoerModel.breukdeelTeller"
-        ></ion-input>
-        <ion-input
-          label="Breukdeel noemer"
-          labelPlacement="stacked"
-          fill="outline"
-          type="number"
-          name="breukdeelNoemer"
-          [(ngModel)]="invoerModel.breukdeelNoemer"
-        ></ion-input>
-        <ion-input
-          label="Oppervlakte in m²"
-          labelPlacement="stacked"
-          fill="outline"
-          type="number"
-          name="oppervlakteM2"
-          [(ngModel)]="invoerModel.oppervlakteM2"
-        ></ion-input>
-        <ion-button expand="block" [disabled]="bezig()" type="submit">Eenheid toevoegen</ion-button>
+    <!-- Nieuwe eenheid -->
+    <vve-dialoog
+      titel="Eenheid toevoegen"
+      [open]="eenheidOpen()"
+      (sluiten)="eenheidOpen.set(false)"
+    >
+      <vve-fout [fout]="dialoogFout()" />
+      <form class="formulier" (ngSubmit)="maakEenheid()">
+        <div class="formulier-raster">
+          <div class="veld">
+            <label for="code">Code</label>
+            <input
+              id="code"
+              class="invoer"
+              name="code"
+              required
+              placeholder="bijv. A-12"
+              [(ngModel)]="eenheid.code"
+            />
+          </div>
+          <div class="veld">
+            <label for="type">Soort</label>
+            <select id="type" class="invoer" name="type" [(ngModel)]="eenheid.type">
+              @for (t of typen; track t.waarde) {
+                <option [value]="t.waarde">{{ t.label }}</option>
+              }
+            </select>
+          </div>
+        </div>
+        <div class="veld">
+          <label for="gebouw">Gebouw of blok <span class="zacht">(optioneel)</span></label>
+          <input id="gebouw" class="invoer" name="gebouw" [(ngModel)]="eenheid.gebouwNaam" />
+        </div>
+        <fieldset class="groep">
+          <legend>Breukdeel</legend>
+          <p class="zacht klein" style="margin: -8px 0 0">
+            Het aandeel van deze eenheid in de gemeenschap, zoals in de splitsingsakte. Bepaalt het
+            deel van de kosten en het aantal stemmen.
+          </p>
+          <div class="formulier-raster">
+            <div class="veld">
+              <label for="teller">Teller</label>
+              <input
+                id="teller"
+                class="invoer"
+                type="number"
+                min="0"
+                inputmode="numeric"
+                name="teller"
+                required
+                [(ngModel)]="eenheid.breukdeelTeller"
+              />
+            </div>
+            <div class="veld">
+              <label for="noemer">Noemer</label>
+              <input
+                id="noemer"
+                class="invoer"
+                type="number"
+                min="1"
+                inputmode="numeric"
+                name="noemer"
+                required
+                [(ngModel)]="eenheid.breukdeelNoemer"
+              />
+              <span class="hulp">Meestal voor alle eenheden gelijk.</span>
+            </div>
+          </div>
+        </fieldset>
+        <div class="veld">
+          <label for="opp">Oppervlakte in m² <span class="zacht">(optioneel)</span></label>
+          <input
+            id="opp"
+            class="invoer"
+            type="number"
+            min="0"
+            inputmode="decimal"
+            name="opp"
+            [(ngModel)]="eenheid.oppervlakteM2"
+          />
+        </div>
+        <div class="knoppen">
+          <button class="knop" type="submit" [disabled]="bezig()">Eenheid toevoegen</button>
+          <button class="knop knop-tekst" type="button" (click)="eenheidOpen.set(false)">
+            Annuleren
+          </button>
+        </div>
       </form>
-    </ion-content>
+    </vve-dialoog>
+
+    <!-- Eigenaar toegang geven -->
+    <vve-dialoog
+      [titel]="'Eigenaar toevoegen aan ' + (eigenaarVoor()?.code ?? '')"
+      [open]="eigenaarVoor() !== null"
+      (sluiten)="eigenaarVoor.set(null)"
+    >
+      <p class="zacht klein">
+        U maakt een account aan en geeft de inloggegevens zelf door. De eigenaar moet het wachtwoord
+        bij de eerste keer inloggen wijzigen.
+      </p>
+      <vve-fout [fout]="dialoogFout()" />
+      <form class="formulier" (ngSubmit)="geefToegang()">
+        <div class="veld">
+          <label for="e-email">E-mailadres</label>
+          <input
+            id="e-email"
+            class="invoer"
+            type="email"
+            name="email"
+            required
+            autocomplete="off"
+            [(ngModel)]="eigenaar.email"
+          />
+        </div>
+        <div class="formulier-raster">
+          <div class="veld">
+            <label for="e-voornaam">Voornaam <span class="zacht">(optioneel)</span></label>
+            <input
+              id="e-voornaam"
+              class="invoer"
+              name="voornaam"
+              autocomplete="off"
+              [(ngModel)]="eigenaar.voornaam"
+            />
+          </div>
+          <div class="veld">
+            <label for="e-achternaam">Achternaam</label>
+            <input
+              id="e-achternaam"
+              class="invoer"
+              name="achternaam"
+              required
+              autocomplete="off"
+              [(ngModel)]="eigenaar.achternaam"
+            />
+          </div>
+        </div>
+        <div class="veld">
+          <label for="e-wachtwoord">Wachtwoord</label>
+          <div class="invoer-met-knop">
+            <input
+              id="e-wachtwoord"
+              class="invoer mono"
+              name="wachtwoord"
+              required
+              autocomplete="off"
+              [(ngModel)]="eigenaar.wachtwoord"
+            />
+            <button type="button" class="knop knop-tweede" (click)="nieuwVoorstel()">Nieuw</button>
+          </div>
+          <span class="hulp">Voorgesteld door de server; minimaal 12 tekens.</span>
+        </div>
+        <div class="veld">
+          <label for="e-aandeel">Eigendomsdeel in deze eenheid (%)</label>
+          <input
+            id="e-aandeel"
+            class="invoer"
+            type="number"
+            min="0.1"
+            max="100"
+            step="0.1"
+            name="aandeel"
+            [ngModel]="(eigenaar.aandeelPromille ?? 1000) / 10"
+            (ngModelChange)="eigenaar.aandeelPromille = promille($event)"
+          />
+          <span class="hulp">100% als er één eigenaar is; bij twee gelijke eigenaren 50%.</span>
+        </div>
+        <label class="vinkje">
+          <input type="checkbox" name="primair" [(ngModel)]="eigenaar.isPrimairContact" />
+          Deze eigenaar ontvangt de nota's
+        </label>
+        <div class="knoppen">
+          <button class="knop" type="submit" [disabled]="bezig()">Toegang aanmaken</button>
+          <button class="knop knop-tekst" type="button" (click)="eigenaarVoor.set(null)">
+            Annuleren
+          </button>
+        </div>
+      </form>
+    </vve-dialoog>
   `,
 })
 export class EenhedenPage {
-  readonly #auth = inject(AuthService);
   readonly #service = inject(EenhedenService);
-  readonly #route = inject(ActivatedRoute);
+  /**
+   * Formuliervelden zijn gewone velden (voor ngModel). De app draait zoneless,
+   * dus na een asynchrone toewijzing moet het scherm zelf om hertekening vragen.
+   */
+  readonly #cdr = inject(ChangeDetectorRef);
 
   readonly overzicht = signal<EenhedenOverzicht | null>(null);
   readonly fout = signal<ApiFout | null>(null);
+  readonly dialoogFout = signal<ApiFout | null>(null);
   readonly bezig = signal(false);
   readonly typen = TYPEN;
+  readonly noemerVve = computed(() => this.overzicht()?.noemer ?? null);
 
-  /** Zodat ngModel met nummerinvoer omgaat zonder lege-string-crashes. */
-  invoerModel = leegInvoer();
+  readonly eenheidOpen = signal(false);
+  eenheid = leegEenheid();
 
-  /** Welke eenheidskaart heeft het toegangsformulier open? Er is er één tegelijk. */
-  readonly openEenheidId = signal<string | null>(null);
-
-  /**
-   * Een signal, geen gewoon veld: het wachtwoordvoorstel komt ná een
-   * serveraanroep binnen, en dan moet het veld zichzelf bijwerken. Met een
-   * gewone toewijzing bleef de invoer leeg staan.
-   */
-  readonly eigenaarModel = signal<EigenaarAccountInvoer>(leegEigenaar());
-
-  zetEigenaarVeld<S extends keyof EigenaarAccountInvoer>(
-    sleutel: S,
-    waarde: EigenaarAccountInvoer[S],
-  ): void {
-    this.eigenaarModel.update((huidig) => ({ ...huidig, [sleutel]: waarde }));
-  }
+  /** Voor welke eenheid het eigenaarformulier open staat; `null` = dicht. */
+  readonly eigenaarVoor = signal<Eenheid | null>(null);
+  eigenaar = leegEigenaar();
 
   /**
-   * De uitgereikte inloggegevens, om ze één keer te kunnen tonen. Ze staan
-   * bewust alleen in het geheugen van dit scherm: de server bewaart het
-   * wachtwoord als hash en er is geen tweede kans om het op te halen.
+   * De uitgereikte inloggegevens, om ze één keer te tonen. Alleen in het
+   * geheugen van dit scherm: de server bewaart het wachtwoord als hash.
    */
-  readonly uitgereikt = signal<{
-    eenheidId: string;
-    email: string;
-    wachtwoord: string;
-  } | null>(null);
+  readonly uitgereikt = signal<{ code: string; email: string; wachtwoord: string } | null>(null);
 
   constructor() {
-    void this.laad();
+    void this.#laad();
   }
 
-  async laad(): Promise<void> {
-    this.bezig.set(true);
+  typeLabel(type: string): string {
+    return TYPEN.find((t) => t.waarde === type)?.label ?? type;
+  }
+
+  promille(procent: number | null): number {
+    return procent === null ? 1000 : Math.round(procent * 10);
+  }
+
+  async #laad(): Promise<void> {
     try {
-      // Welke VvE hier bewerkt wordt, staat in de query (`?vve=`) — het
-      // startscherm geeft hem mee vanaf de aangeklikte kaart. Zonder parameter
-      // (iemand die de URL rechtstreeks intypt) valt het terug op de eerste
-      // VvE uit het profiel; bij één VvE is dat hetzelfde.
-      const gekozen = this.#route.snapshot.queryParamMap.get('vve');
-      if (gekozen === null) {
-        await this.#auth.kiesActieveVveVanEerste();
-      } else {
-        await this.#auth.kiesActieveVve(gekozen);
-      }
       this.overzicht.set(await this.#service.lijst());
-    } catch (e) {
+      this.fout.set(null);
+    } catch (e: unknown) {
       this.fout.set(e as ApiFout);
+    }
+  }
+
+  openEenheid(): void {
+    this.eenheid = { ...leegEenheid(), breukdeelNoemer: this.noemerVve() };
+    this.dialoogFout.set(null);
+    this.eenheidOpen.set(true);
+  }
+
+  async maakEenheid(): Promise<void> {
+    if (this.eenheid.code.trim() === '') return;
+    this.bezig.set(true);
+    this.dialoogFout.set(null);
+    try {
+      await this.#service.maak(zonderLeeg(this.eenheid) as EenheidInvoer);
+      this.eenheidOpen.set(false);
+      await this.#laad();
+    } catch (e: unknown) {
+      this.dialoogFout.set(e as ApiFout);
     } finally {
       this.bezig.set(false);
     }
@@ -376,62 +446,47 @@ export class EenhedenPage {
 
   /**
    * Opent het formulier en haalt meteen een wachtwoordvoorstel op. Het voorstel
-   * komt van de server: de CSPRNG en de sterkte-eisen staan daar (F12), en een
-   * wachtwoord dat de browser verzint zou langs die eisen heen kunnen.
+   * komt van de server: de CSPRNG en de sterkte-eisen staan daar (F12).
    */
-  async openFormulier(eenheidId: string): Promise<void> {
-    this.eigenaarModel.set(leegEigenaar());
+  async openEigenaar(e: Eenheid): Promise<void> {
+    this.eigenaar = leegEigenaar();
+    // Al een primair contact? Dan is de volgende eigenaar dat standaard niet.
+    this.eigenaar.isPrimairContact = !e.eigenaren.some((a) => a.isPrimairContact);
+    this.dialoogFout.set(null);
     this.uitgereikt.set(null);
-    this.fout.set(null);
-    this.openEenheidId.set(eenheidId);
+    this.eigenaarVoor.set(e);
     await this.nieuwVoorstel();
-  }
-
-  sluitFormulier(): void {
-    this.openEenheidId.set(null);
-    this.eigenaarModel.set(leegEigenaar());
   }
 
   async nieuwVoorstel(): Promise<void> {
     try {
-      const { wachtwoord } = await this.#service.wachtwoordVoorstel();
-      this.zetEigenaarVeld('wachtwoord', wachtwoord);
-    } catch (e) {
-      this.fout.set(e as ApiFout);
+      this.eigenaar.wachtwoord = (await this.#service.wachtwoordVoorstel()).wachtwoord;
+      this.#cdr.markForCheck();
+    } catch (e: unknown) {
+      this.dialoogFout.set(e as ApiFout);
     }
   }
 
-  async geefToegang(eenheidId: string): Promise<void> {
-    const velden = this.eigenaarModel();
-    if (velden.email.trim() === '' || velden.achternaam.trim() === '') return;
+  async geefToegang(): Promise<void> {
+    const e = this.eigenaarVoor();
+    const velden = this.eigenaar;
+    if (e === null || velden.email.trim() === '' || velden.achternaam.trim() === '') return;
     this.bezig.set(true);
-    this.fout.set(null);
+    this.dialoogFout.set(null);
     try {
-      await this.#service.maakEigenaarAccount(eenheidId, velden);
-      // Eerst vasthouden, dán het formulier leegmaken: hierna is het
-      // wachtwoord nergens meer op te vragen.
-      this.uitgereikt.set({ eenheidId, email: velden.email, wachtwoord: velden.wachtwoord });
-      this.openEenheidId.set(null);
-      this.eigenaarModel.set(leegEigenaar());
-      this.overzicht.set(await this.#service.lijst());
-    } catch (e) {
-      this.fout.set(e as ApiFout);
-    } finally {
-      this.bezig.set(false);
-    }
-  }
-
-  async maakEenheid(): Promise<void> {
-    const velden = this.invoerModel;
-    if (velden.code.trim() === '') return;
-    this.bezig.set(true);
-    this.fout.set(null);
-    try {
-      await this.#service.maak(velden);
-      this.invoerModel = leegInvoer();
-      this.overzicht.set(await this.#service.lijst());
-    } catch (e) {
-      this.fout.set(e as ApiFout);
+      await this.#service.maakEigenaarAccount(e.id, zonderLeeg(velden) as EigenaarAccountInvoer);
+      // Eerst vasthouden, dán het formulier sluiten: hierna is het wachtwoord
+      // nergens meer op te vragen.
+      this.uitgereikt.set({
+        code: e.code,
+        email: velden.email.trim(),
+        wachtwoord: velden.wachtwoord,
+      });
+      this.eigenaarVoor.set(null);
+      this.eigenaar = leegEigenaar();
+      await this.#laad();
+    } catch (err: unknown) {
+      this.dialoogFout.set(err as ApiFout);
     } finally {
       this.bezig.set(false);
     }

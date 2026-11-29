@@ -14,7 +14,7 @@ import {
 } from './token-opslag.js';
 import { EnkeleVerversing, magVerversen, metTijdslimiet } from './verversing.js';
 import { isSessieVerlopen, naarApiFout } from './fout.js';
-import { startRoute } from './start-route.js';
+import { kiesVve, navigatie, startRoute, vveIdUitToken, vvesMetRollen } from './start-route.js';
 import type { Profiel, ProfielVve } from './auth.service.js';
 
 describe('Tokenopslag (spec §7.6)', () => {
@@ -157,8 +157,23 @@ describe('Startscherm per rol (spec §9: twee schillen)', () => {
     expect(startRoute(profiel({ vves: [vveRol] }))).toBe('/vve');
   });
 
-  it('stuurt een eigenaar zonder rol naar het portaal', () => {
-    expect(startRoute(profiel({}))).toBe('/portaal');
+  it('stuurt een eigenaar naar het portaal, niet naar het beheerscherm', () => {
+    // De oorspronkelijke klacht: elke eigenaar heeft een rolregel
+    // (`rol: 'eigenaar'`) en kwam daardoor op /vve terecht, waar de server
+    // hem met 403 wegstuurde.
+    expect(startRoute(profiel({ vves: [{ ...vveRol, rol: 'eigenaar' }] }))).toBe('/portaal');
+  });
+
+  it('stuurt iemand zonder enige rol naar zijn account in plaats van een leeg portaal', () => {
+    expect(startRoute(profiel({}))).toBe('/account');
+  });
+
+  it('laat een bestuursrol voor een eigenaarsrol gaan', () => {
+    const vves = [
+      { ...vveRol, rol: 'eigenaar' },
+      { ...vveRol, rol: 'penningmeester' },
+    ];
+    expect(startRoute(profiel({ vves }))).toBe('/vve');
   });
 
   it('laat de applicatiebeheerder vóór een eigen VvE-rol gaan', () => {
@@ -172,6 +187,88 @@ describe('Startscherm per rol (spec §9: twee schillen)', () => {
   it('stuurt een beheerder van een gearchiveerde VvE nog steeds naar zijn overzicht', () => {
     // Daar staat waarom hij niets kan; op /beheer zou hij een 403 krijgen.
     expect(startRoute(profiel({ vves: [{ ...vveRol, status: 'gearchiveerd' }] }))).toBe('/vve');
+  });
+});
+
+describe('Navigatie per rol', () => {
+  const regel = (vveId: string, rol: string): ProfielVve => ({
+    vveId,
+    naam: `VvE ${vveId}`,
+    plaats: null,
+    status: 'actief',
+    boekjaarStartmaand: 1,
+    rol,
+  });
+  const profiel = (velden: Partial<Profiel>): Profiel => ({
+    persoonId: '1',
+    email: 'iemand@voorbeeld.nl',
+    naam: 'Iemand',
+    isApplicatiebeheerder: false,
+    wachtwoordWijzigenVerplicht: false,
+    vves: [],
+    ...velden,
+  });
+  const paden = (p: Profiel, voorkeur: string | null = null): string[] =>
+    navigatie(p, kiesVve(vvesMetRollen(p.vves), voorkeur)).map((i) => i.pad);
+
+  it('voegt meerdere rollen in dezelfde VvE samen tot één VvE', () => {
+    const vves = vvesMetRollen([
+      regel('1', 'eigenaar'),
+      regel('1', 'beheerder'),
+      regel('2', 'eigenaar'),
+    ]);
+    expect(vves.map((v) => v.vveId)).toEqual(['1', '2']);
+    expect(vves[0]).toMatchObject({
+      bestuur: true,
+      portaal: true,
+      rollen: ['eigenaar', 'beheerder'],
+    });
+  });
+
+  it('toont een eigenaar geen beheerschermen', () => {
+    expect(paden(profiel({ vves: [regel('1', 'eigenaar')] }))).toEqual([
+      '/portaal',
+      '/documenten',
+      '/account',
+    ]);
+  });
+
+  it('geeft een beheerder die ook eigenaar is óók zijn eigen woning', () => {
+    const p = profiel({ vves: [regel('1', 'beheerder'), regel('1', 'eigenaar')] });
+    expect(paden(p)).toEqual([
+      '/vve',
+      '/vve/eenheden',
+      '/vve/bijdragen',
+      '/portaal',
+      '/documenten',
+      '/account',
+    ]);
+  });
+
+  it('volgt de actieve VvE: in de andere VvE alleen het portaal', () => {
+    const p = profiel({ vves: [regel('1', 'beheerder'), regel('2', 'eigenaar')] });
+    expect(paden(p, '2')).toEqual(['/portaal', '/documenten', '/account']);
+  });
+
+  it('toont de applicatiebeheerder het VvE-beheer naast zijn eigen rollen', () => {
+    const p = profiel({ isApplicatiebeheerder: true, vves: [regel('1', 'eigenaar')] });
+    expect(paden(p)).toEqual(['/portaal', '/documenten', '/beheer', '/account']);
+  });
+
+  it('kiest bij een eis de eerste geschikte VvE als de voorkeur niet past', () => {
+    const vves = vvesMetRollen([regel('1', 'eigenaar'), regel('2', 'beheerder')]);
+    expect(kiesVve(vves, '1', 'bestuur')?.vveId).toBe('2');
+    expect(kiesVve(vves, '1', 'portaal')?.vveId).toBe('1');
+    expect(kiesVve([], null)).toBeNull();
+  });
+
+  it('leest de vve_id-claim uit een token en negeert rommel', () => {
+    const b64 = (o: object): string =>
+      btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(vveIdUitToken(`x.${b64({ vve_id: '42' })}.y`)).toBe('42');
+    expect(vveIdUitToken(`x.${b64({ sub: '1' })}.y`)).toBeNull();
+    expect(vveIdUitToken('geen-token')).toBeNull();
+    expect(vveIdUitToken(null)).toBeNull();
   });
 });
 
