@@ -3,14 +3,18 @@
  *
  * Tenant-scoped op de §7.5-keten. Rechten: `bijdrage.lezen` (detail met
  * dekking) en `bijdrage.wijzigen` (aanmaken, herberekenen, vaste bedragen,
- * statusschuif via het begrotingspatroon). De statusschuif komt in een
- * volgend blok samen met de nota-generatie (G06), die 'vastgesteld' eist.
+ * vaststellen, concept verwijderen). Vaststellen is de AC5.1-schuif
+ * concept → vastgesteld; de nota-generatie (G06) eist 'vastgesteld'.
+ *
+ * Alle bedragen in `bijdrage_regel` zijn jaarbedragen; de nota-generatie
+ * deelt ze over de perioden.
  */
 
 import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Inject,
@@ -109,6 +113,38 @@ export class BijdrageController {
         },
         persoonId,
       );
+    } catch (fout: unknown) {
+      return alsHttp(fout);
+    }
+  }
+
+  @Get()
+  @VereistRecht('bijdrage.lezen')
+  async lijst(@Req() verzoek: MetInlog): Promise<unknown> {
+    return { schemas: await this.#service.lijst(this.#eisTenant(verzoek)) };
+  }
+
+  /** AC5.1: concept → vastgesteld. Onomkeerbaar; daarna kunnen nota's worden gemaakt. */
+  @Post(':id/vaststellen')
+  @VereistRecht('bijdrage.wijzigen')
+  async vaststellen(@Req() verzoek: MetInlog, @Param('id') id: string): Promise<unknown> {
+    const vveId = this.#eisTenant(verzoek);
+    const persoonId = verzoek.inlogContext?.persoonId ?? 0n;
+    try {
+      return await this.#service.vaststellen(vveId, idUit(id, 'schema-id'), persoonId);
+    } catch (fout: unknown) {
+      return alsHttp(fout);
+    }
+  }
+
+  @Delete(':id')
+  @VereistRecht('bijdrage.wijzigen')
+  async verwijder(@Req() verzoek: MetInlog, @Param('id') id: string): Promise<{ ok: true }> {
+    const vveId = this.#eisTenant(verzoek);
+    const persoonId = verzoek.inlogContext?.persoonId ?? 0n;
+    try {
+      await this.#service.verwijder(vveId, idUit(id, 'schema-id'), persoonId);
+      return { ok: true };
     } catch (fout: unknown) {
       return alsHttp(fout);
     }

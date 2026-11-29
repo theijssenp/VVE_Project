@@ -22,7 +22,7 @@
  * de knop voegt niets toe.
  */
 
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { Bedrag, grootsteRestVerdeler } from '@vve/domein';
@@ -136,8 +136,10 @@ export function maakNotaService(config: { readonly db: NodePgDatabase }): NotaSe
           throw new InvoerFout('Nota-generatie kan alleen in een open boekjaar.');
         }
 
-        // Het bijdrageschema van dit boekjaar moet er zijn en vastgesteld.
-        const [schema] = await tx
+        // Het geldende schema: het laatst vastgestelde van dit boekjaar met een
+        // ingangsdatum op of vóór het begin van de periode (AC5.5 — een
+        // tussentijdse wijziging is een nieuw schema met een latere ingangsdatum).
+        const schemas = await tx
           .select({
             id: bijdrageSchema.id,
             periodiciteit: bijdrageSchema.periodiciteit,
@@ -148,14 +150,16 @@ export function maakNotaService(config: { readonly db: NodePgDatabase }): NotaSe
           .where(
             sql`${bijdrageSchema.vveId} = ${vveId} AND ${bijdrageSchema.boekjaarId} = ${invoer.boekjaarId}`,
           )
-          .limit(1);
-        if (schema === undefined) {
+          .orderBy(desc(bijdrageSchema.ingangsdatum));
+        if (schemas.length === 0) {
           throw new InvoerFout('Er is geen bijdrageschema voor dit boekjaar.');
         }
-        if (schema.status !== 'vastgesteld') {
+        const vastgesteld = schemas.filter((s) => s.status === 'vastgesteld');
+        if (vastgesteld.length === 0) {
           throw new InvoerFout('Nota-generatie eist een vastgesteld bijdrageschema (AC5.1).');
         }
-        if (invoer.periodeVan < schema.ingangsdatum) {
+        const schema = vastgesteld.find((s) => s.ingangsdatum <= invoer.periodeVan);
+        if (schema === undefined) {
           throw new InvoerFout('De periode begint vóór de ingangsdatum van het schema.');
         }
 

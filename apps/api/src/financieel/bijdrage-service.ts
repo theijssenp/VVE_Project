@@ -28,7 +28,7 @@
  * schema volgt die van de begroting (zelfde enum).
  */
 
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, lt, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { Bedrag, grootsteRestVerdeler } from '@vve/domein';
@@ -36,6 +36,8 @@ import { Bedrag, grootsteRestVerdeler } from '@vve/domein';
 import { begroting, begrotingsregel } from '../database/schema/begroting.js';
 import { bijdrageSchema, bijdrageRegel } from '../database/schema/bijdrage.js';
 import { boekjaar } from '../database/schema/boekjaar.js';
+import { eigenaarschap } from '../database/schema/eigenaarschap.js';
+import { persoon } from '../database/schema/persoon.js';
 import { wooneenheid } from '../database/schema/wooneenheid.js';
 import { maakAuditService } from '../gemeenschappelijk/audit/audit-service.js';
 import { inTenantTransactie } from '../gemeenschappelijk/tenant/tenant-context.js';
@@ -75,6 +77,31 @@ export interface BijdrageOverzicht {
   readonly dekking: Dekking | null;
 }
 
+/** Eén regel van het vaststellingsscherm: nieuw naast oud (AC5.3). */
+export interface EenheidVergelijking {
+  readonly wooneenheidId: bigint;
+  readonly code: string;
+  /** Jaarbedragen in dit schema; null = nog geen regel. */
+  readonly exploitatieCent: number | null;
+  readonly reservefondsCent: number | null;
+  /** Jaarbedrag (exploitatie + reserve) van het vorige vastgestelde schema. */
+  readonly vorigJaarCent: number | null;
+  /** Wie op de ingangsdatum de nota krijgt; null = geen eigenaar → geen nota. */
+  readonly eigenaar: string | null;
+}
+
+export interface SchemaSamenvatting {
+  readonly id: bigint;
+  readonly boekjaarId: bigint;
+  readonly jaar: number;
+  readonly methode: string;
+  readonly periodiciteit: string;
+  readonly ingangsdatum: string;
+  readonly status: string;
+  readonly aantalRegels: number;
+  readonly jaarTotaalCent: number;
+}
+
 /** Aantal perioden per jaar voor de periodiciteit (§5.3). */
 export function periodenVan(periodiciteit: string): number {
   if (periodiciteit === 'kwartaal') return 4;
@@ -110,7 +137,23 @@ export interface BijdrageService {
     };
     regels: readonly BijdrageRegelRij[];
     dekking: Dekking | null;
+    /** Alle actieve eenheden, met het vorige schema en de eigenaar ernaast. */
+    eenheden: readonly EenheidVergelijking[];
+    vorigSchemaId: bigint | null;
   }>;
+  /** Alle schema's van de VvE, nieuwste eerst. */
+  lijst(vveId: bigint): Promise<readonly SchemaSamenvatting[]>;
+  /**
+   * AC5.1: concept → vastgesteld. Onomkeerbaar; een wijziging wordt een nieuw
+   * schema met een latere ingangsdatum (AC5.5).
+   */
+  vaststellen(
+    vveId: bigint,
+    bijdrageSchemaId: bigint,
+    doorPersoonId: bigint,
+  ): Promise<{ aantalRegels: number; jaarTotaalCent: number }>;
+  /** Alleen een concept mag weg (een vergissing bij het aanmaken). */
+  verwijder(vveId: bigint, bijdrageSchemaId: bigint, doorPersoonId: bigint): Promise<void>;
   maak(
     vveId: bigint,
     invoer: {
@@ -276,9 +319,11 @@ export function maakBijdrageService(config: { readonly db: NodePgDatabase }): Bi
             .from(bijdrageRegel)
             .where(sql`${bijdrageRegel.bijdrageSchemaId} = ${bijdrageSchemaId}`);
           for (const r of vaste) {
+            // De regels zijn al jaarbedragen (zoals overal in bijdrage_regel;
+            // de nota-generatie deelt ze door het aantal perioden).
             jaarPerEenheid.set(r.wooneenheidId, {
-              exploitatie: r.exploitatieCent * periodenVan(schema.periodiciteit),
-              reservefonds: r.reservefondsCent * periodenVan(schema.periodiciteit),
+              exploitatie: r.exploitatieCent,
+              reservefonds: r.reservefondsCent,
             });
           }
           if (jaarPerEenheid.size === 0) {
@@ -419,13 +464,10 @@ export function maakBijdrageService(config: { readonly db: NodePgDatabase }): Bi
               .from(begrotingsregel)
               .where(sql`${begrotingsregel.begrotingId} = ${begrotingRij.id}`);
             const begrotingBedrag = Bedrag.vanCenten(totaal?.som ?? 0);
+            // bijdrage_regel bevat jaarbedragen (de nota-generatie deelt ze
+            // door het aantal perioden), dus hier niet nog eens vermenigvuldigen.
             const bijdrageBedrag = regels.reduce(
-              (s, r) =>
-                s.plus(
-                  Bedrag.vanCenten(
-                    (r.exploitatieCent + r.reservefondsCent) * periodenVan(schema.periodiciteit),
-                  ),
-                ),
+              (s, r) => s.plus(Bedrag.vanCenten(r.exploitatieCent + r.reservefondsCent)),
               Bedrag.nul(),
             );
             dekking = {
@@ -435,6 +477,66 @@ export function maakBijdrageService(config: { readonly db: NodePgDatabase }): Bi
             };
           }
         }
+
+        // AC5.3: het vorige vastgestelde schema (laatste ingangsdatum vóór
+        // deze) levert de oude bedragen voor de vergelijking.
+        const [vorig] = await tx
+          .select({ id: bijdrageSchema.id })
+          .from(bijdrageSchema)
+          .where(
+            and(
+              eq(bijdrageSchema.vveId, vveId),
+              eq(bijdrageSchema.status, 'vastgesteld'),
+              lt(bijdrageSchema.ingangsdatum, schema.ingangsdatum),
+            ),
+          )
+          .orderBy(desc(bijdrageSchema.ingangsdatum))
+          .limit(1);
+        const vorigeRegels =
+          vorig === undefined
+            ? []
+            : await tx
+                .select({
+                  wooneenheidId: bijdrageRegel.wooneenheidId,
+                  som: sql<string>`(${bijdrageRegel.exploitatieCent} + ${bijdrageRegel.reservefondsCent})::bigint`,
+                })
+                .from(bijdrageRegel)
+                .where(eq(bijdrageRegel.bijdrageSchemaId, vorig.id));
+
+        const eenheden = await actieveEenheden(tx, vveId, schema.ingangsdatum);
+        const eigenaren = await tx
+          .select({
+            wooneenheidId: eigenaarschap.wooneenheidId,
+            isPrimair: eigenaarschap.isPrimairContact,
+            voornaam: persoon.voornaam,
+            tussenvoegsel: persoon.tussenvoegsel,
+            achternaam: persoon.achternaam,
+          })
+          .from(eigenaarschap)
+          .innerJoin(persoon, eq(persoon.id, eigenaarschap.persoonId))
+          .where(
+            sql`${eigenaarschap.vveId} = ${vveId} AND ${eigenaarschap.periode} @> ${schema.ingangsdatum}::date`,
+          );
+
+        const vergelijking: EenheidVergelijking[] = eenheden.map((e) => {
+          const regel = regels.find((r) => r.wooneenheidId === e.id);
+          const oud = vorigeRegels.find((r) => r.wooneenheidId === e.id);
+          const vanEenheid = eigenaren.filter((x) => x.wooneenheidId === e.id);
+          const eigenaar = vanEenheid.find((x) => x.isPrimair) ?? vanEenheid[0];
+          return {
+            wooneenheidId: e.id,
+            code: e.code,
+            exploitatieCent: regel?.exploitatieCent ?? null,
+            reservefondsCent: regel?.reservefondsCent ?? null,
+            vorigJaarCent: oud === undefined ? null : Number(oud.som),
+            eigenaar:
+              eigenaar === undefined
+                ? null
+                : [eigenaar.voornaam, eigenaar.tussenvoegsel, eigenaar.achternaam]
+                    .filter((d) => d !== null && d !== '')
+                    .join(' '),
+          };
+        });
 
         return {
           schema: {
@@ -447,8 +549,152 @@ export function maakBijdrageService(config: { readonly db: NodePgDatabase }): Bi
           },
           regels,
           dekking,
+          eenheden: vergelijking,
+          vorigSchemaId: vorig?.id ?? null,
         };
       });
     },
+
+    async lijst(vveId) {
+      return inTenantTransactie(db, vveId, async (tx) => {
+        const rijen = await tx
+          .select({
+            id: bijdrageSchema.id,
+            boekjaarId: bijdrageSchema.boekjaarId,
+            jaar: boekjaar.jaar,
+            methode: bijdrageSchema.methode,
+            periodiciteit: bijdrageSchema.periodiciteit,
+            ingangsdatum: bijdrageSchema.ingangsdatum,
+            status: bijdrageSchema.status,
+            aantalRegels: sql<number>`(SELECT count(*) FROM bijdrage_regel r WHERE r.bijdrage_schema_id = ${bijdrageSchema.id})::int`,
+            jaarTotaalCent: sql<string>`(SELECT coalesce(sum(r.exploitatie_cent + r.reservefonds_cent), 0) FROM bijdrage_regel r WHERE r.bijdrage_schema_id = ${bijdrageSchema.id})::bigint`,
+          })
+          .from(bijdrageSchema)
+          .innerJoin(boekjaar, eq(boekjaar.id, bijdrageSchema.boekjaarId))
+          .where(eq(bijdrageSchema.vveId, vveId))
+          .orderBy(desc(bijdrageSchema.ingangsdatum));
+        return rijen.map((r) => ({ ...r, jaarTotaalCent: Number(r.jaarTotaalCent) }));
+      });
+    },
+
+    async vaststellen(vveId, bijdrageSchemaId, doorPersoonId) {
+      const uitkomst = await inTenantTransactie(db, vveId, async (tx) => {
+        const [schema] = await tx
+          .select()
+          .from(bijdrageSchema)
+          .where(
+            sql`${bijdrageSchema.vveId} = ${vveId} AND ${bijdrageSchema.id} = ${bijdrageSchemaId}`,
+          )
+          .for('update')
+          .limit(1);
+        if (schema === undefined) throw new NietGevondenFout('Bijdrageschema niet gevonden.');
+        if (schema.status !== 'concept') {
+          throw new InvoerFout(
+            'Dit schema is al vastgesteld; maak voor een wijziging een nieuw schema met een latere ingangsdatum.',
+          );
+        }
+        const [jaar] = await tx
+          .select({ status: boekjaar.status, start: boekjaar.startDatum, eind: boekjaar.eindDatum })
+          .from(boekjaar)
+          .where(eq(boekjaar.id, schema.boekjaarId))
+          .limit(1);
+        if (jaar === undefined) throw new NietGevondenFout('Boekjaar niet gevonden.');
+        if (jaar.status !== 'open' && jaar.status !== 'concept') {
+          throw new InvoerFout(
+            'Het boekjaar is afgesloten; daarin kan geen schema meer worden vastgesteld.',
+          );
+        }
+        if (schema.ingangsdatum < jaar.start || schema.ingangsdatum > jaar.eind) {
+          throw new InvoerFout('De ingangsdatum valt buiten het boekjaar.');
+        }
+        if (schema.methode === 'uit_begroting') {
+          const [b] = await tx
+            .select({ status: begroting.status })
+            .from(begroting)
+            .where(
+              sql`${begroting.vveId} = ${vveId} AND ${begroting.boekjaarId} = ${schema.boekjaarId}`,
+            )
+            .limit(1);
+          if (b?.status !== 'vastgesteld') {
+            throw new InvoerFout(
+              'Bijdragen uit de begroting kunnen pas worden vastgesteld als de begroting is vastgesteld (AC5.1).',
+            );
+          }
+        }
+        const regels = await tx
+          .select({
+            wooneenheidId: bijdrageRegel.wooneenheidId,
+            exploitatieCent: bijdrageRegel.exploitatieCent,
+            reservefondsCent: bijdrageRegel.reservefondsCent,
+          })
+          .from(bijdrageRegel)
+          .where(eq(bijdrageRegel.bijdrageSchemaId, bijdrageSchemaId));
+        const eenheden = await actieveEenheden(tx, vveId, schema.ingangsdatum);
+        const zonder = eenheden.filter((e) => !regels.some((r) => r.wooneenheidId === e.id));
+        if (zonder.length > 0) {
+          throw new InvoerFout(
+            `Nog geen bedrag voor ${zonder.map((e) => e.code).join(', ')}. Vul 0 in als een eenheid niets betaalt.`,
+          );
+        }
+        const jaarTotaal = regels.reduce((s, r) => s + r.exploitatieCent + r.reservefondsCent, 0);
+        if (jaarTotaal <= 0) throw new InvoerFout('Het schema levert geen bijdragen op.');
+        await tx
+          .update(bijdrageSchema)
+          .set({ status: 'vastgesteld' })
+          .where(eq(bijdrageSchema.id, bijdrageSchemaId));
+        return { aantalRegels: regels.length, jaarTotaalCent: jaarTotaal };
+      });
+      await audit.registreer({
+        vveId,
+        persoonId: doorPersoonId,
+        gebeurtenis: 'bijdrage.vastgesteld',
+        categorie: 'financieel',
+        onderwerpTabel: 'bijdrage_schema',
+        onderwerpId: bijdrageSchemaId,
+        details: { ...uitkomst },
+      });
+      return uitkomst;
+    },
+
+    async verwijder(vveId, bijdrageSchemaId, doorPersoonId) {
+      await inTenantTransactie(db, vveId, async (tx) => {
+        const [schema] = await tx
+          .select({ status: bijdrageSchema.status })
+          .from(bijdrageSchema)
+          .where(
+            sql`${bijdrageSchema.vveId} = ${vveId} AND ${bijdrageSchema.id} = ${bijdrageSchemaId}`,
+          )
+          .limit(1);
+        if (schema === undefined) throw new NietGevondenFout('Bijdrageschema niet gevonden.');
+        if (schema.status !== 'concept') {
+          throw new InvoerFout('Alleen een concept kan worden verwijderd.');
+        }
+        await tx.delete(bijdrageSchema).where(eq(bijdrageSchema.id, bijdrageSchemaId));
+      });
+      await audit.registreer({
+        vveId,
+        persoonId: doorPersoonId,
+        gebeurtenis: 'bijdrage.verwijderd',
+        categorie: 'financieel',
+        onderwerpTabel: 'bijdrage_schema',
+        onderwerpId: bijdrageSchemaId,
+        details: {},
+      });
+    },
   };
+}
+
+/** Eenheden die op de peildatum bestaan (niet vóór die datum opgeheven). */
+async function actieveEenheden(
+  tx: Parameters<Parameters<typeof inTenantTransactie>[2]>[0],
+  vveId: bigint,
+  peildatum: string,
+): Promise<{ id: bigint; code: string }[]> {
+  return tx
+    .select({ id: wooneenheid.id, code: wooneenheid.code })
+    .from(wooneenheid)
+    .where(
+      sql`${wooneenheid.vveId} = ${vveId} AND (${wooneenheid.actiefTot} IS NULL OR ${wooneenheid.actiefTot} > ${peildatum}::date)`,
+    )
+    .orderBy(asc(wooneenheid.code));
 }

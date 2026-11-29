@@ -388,4 +388,105 @@ describe('Bijdrageschema (G05, §5.3)', () => {
       .catch(() => ({ id: 0n }));
     await expect(service.detail(een.vveId, id)).rejects.toThrow(NietGevondenFout);
   });
+
+  it('vaststellen: maandschema met vaste jaarbedragen, vergelijking met het vorige schema (AC5.1, AC5.3, AC5.5)', async () => {
+    if (!db || !service) throw new Error('geen setup');
+    const { vveId, persoonId, boekjaarId } = await seed();
+    const eenheden = await db.db
+      .select({ id: wooneenheid.id, code: wooneenheid.code })
+      .from(wooneenheid)
+      .where(eq(wooneenheid.vveId, vveId));
+
+    // Eerste schema: € 1.200 per jaar per eenheid, per maand.
+    const { id: eerste } = await service.maak(
+      vveId,
+      { boekjaarId, methode: 'vast_bedrag', periodiciteit: 'maand', ingangsdatum: '2026-01-01' },
+      persoonId,
+    );
+    // Onvolledig (één eenheid ontbreekt) → vaststellen weigert en noemt de eenheid.
+    await service.zetVasteBedragen(
+      vveId,
+      eerste,
+      eenheden
+        .filter((e) => e.code !== 'A-03B')
+        .map((e) => ({ wooneenheidId: e.id, exploitatieCent: 120_000, reservefondsCent: 0 })),
+      persoonId,
+    );
+    await expect(service.vaststellen(vveId, eerste, persoonId)).rejects.toThrow('A-03B');
+
+    await service.zetVasteBedragen(
+      vveId,
+      eerste,
+      eenheden.map((e) => ({
+        wooneenheidId: e.id,
+        exploitatieCent: 100_000,
+        reservefondsCent: 20_000,
+      })),
+      persoonId,
+    );
+    // Herberekenen bij vast_bedrag laat de jaarbedragen ongemoeid.
+    await service.herbereken(vveId, eerste, persoonId);
+    const voor = await service.detail(vveId, eerste);
+    expect(voor.regels.every((r) => r.exploitatieCent === 100_000)).toBe(true);
+    // Dekking: begroting € 24.000 tegen 4 × € 1.200 = € 4.800 per jaar.
+    expect(voor.dekking?.bijdrageCenten).toBe(480_000);
+    expect(voor.eenheden).toHaveLength(4);
+    expect(voor.eenheden.every((e) => e.vorigJaarCent === null && e.eigenaar === null)).toBe(true);
+
+    const uit = await service.vaststellen(vveId, eerste, persoonId);
+    expect(uit).toEqual({ aantalRegels: 4, jaarTotaalCent: 480_000 });
+    // Onomkeerbaar: nog eens vaststellen, bedragen wijzigen of verwijderen kan niet.
+    await expect(service.vaststellen(vveId, eerste, persoonId)).rejects.toThrow(InvoerFout);
+    await expect(
+      service.zetVasteBedragen(
+        vveId,
+        eerste,
+        eenheden.map((e) => ({ wooneenheidId: e.id, exploitatieCent: 1, reservefondsCent: 0 })),
+        persoonId,
+      ),
+    ).rejects.toThrow(InvoerFout);
+    await expect(service.verwijder(vveId, eerste, persoonId)).rejects.toThrow(InvoerFout);
+
+    // Tussentijdse verhoging per 1 juli: de vergelijking toont het oude bedrag.
+    const { id: tweede } = await service.maak(
+      vveId,
+      { boekjaarId, methode: 'vast_bedrag', periodiciteit: 'maand', ingangsdatum: '2026-07-01' },
+      persoonId,
+    );
+    await service.zetVasteBedragen(
+      vveId,
+      tweede,
+      eenheden.map((e) => ({
+        wooneenheidId: e.id,
+        exploitatieCent: 110_000,
+        reservefondsCent: 22_000,
+      })),
+      persoonId,
+    );
+    const na = await service.detail(vveId, tweede);
+    expect(na.vorigSchemaId).toBe(eerste);
+    expect(na.eenheden.every((e) => e.vorigJaarCent === 120_000)).toBe(true);
+
+    const lijst = await service.lijst(vveId);
+    expect(lijst.map((s) => [s.ingangsdatum, s.status, s.jaarTotaalCent])).toEqual([
+      ['2026-07-01', 'concept', 528_000],
+      ['2026-01-01', 'vastgesteld', 480_000],
+    ]);
+
+    // Een concept mag weg.
+    await service.verwijder(vveId, tweede, persoonId);
+    expect(await service.lijst(vveId)).toHaveLength(1);
+  });
+
+  it('vaststellen uit de begroting eist een vastgestelde begroting', async () => {
+    if (!db || !service) throw new Error('geen setup');
+    const { vveId, persoonId, boekjaarId } = await seed();
+    const { id } = await service.maak(
+      vveId,
+      { boekjaarId, methode: 'uit_begroting', periodiciteit: 'maand', ingangsdatum: '2026-01-01' },
+      persoonId,
+    );
+    await service.herbereken(vveId, id, persoonId);
+    await expect(service.vaststellen(vveId, id, persoonId)).rejects.toThrow('begroting');
+  });
 });
