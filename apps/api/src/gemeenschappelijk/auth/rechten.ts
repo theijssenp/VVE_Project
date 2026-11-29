@@ -47,13 +47,24 @@ const VOLLEDIGE_ROLLEN: ReadonlySet<string> = new Set([
  * gegevens. Het portaal-endpoint bepaalt zelf welke eenheid dat is — de rol
  * geeft geen toegang tot een eenheid, het portaal leidt hem af uit de sessie.
  */
-const RECHTEN_EIGENAAR: ReadonlySet<string> = new Set(['portaal.lezen', 'portaal.gegevens']);
+const RECHTEN_EIGENAAR: ReadonlySet<string> = new Set([
+  'portaal.lezen',
+  'portaal.gegevens',
+  // AC3.2: stukken met zichtbaarheid 'alle_leden' (notulen, agenda's,
+  // reglementen). Welk document precies, bepaalt `zichtBepalerVanRollen`.
+  'document.lezen',
+]);
 
 /**
  * Een bewoner/huurder heeft geen financiële toegang (§3.1, AC2.6). Het portaal
  * toont hem mededelingen en huisregels; dezelfde route, andere inhoud.
  */
-const RECHTEN_BEWONER: ReadonlySet<string> = new Set(['portaal.lezen', 'portaal.gegevens']);
+const RECHTEN_BEWONER: ReadonlySet<string> = new Set([
+  'portaal.lezen',
+  'portaal.gegevens',
+  // AC3.2: alleen wat expliciet voor bewoners is gemarkeerd (huisregels).
+  'document.lezen',
+]);
 
 function rechtenVoorRol(rol: string): ReadonlySet<string> | 'alles' {
   if (VOLLEDIGE_ROLLEN.has(rol)) return 'alles';

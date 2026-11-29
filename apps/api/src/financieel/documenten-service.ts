@@ -181,6 +181,16 @@ export interface DocumentenService {
     documentId: bigint,
     zichtBepaler: ZichtBepaler,
   ): Promise<{ bytes: Buffer; origineleNaam: string; mimeType: string }>;
+  /**
+   * Verwijdert een document met al zijn versies (database én schijf). Alleen
+   * voor de beheerder; de controller toetst de rol. Het auditlog bewaart titel,
+   * oorspronkelijke naam en checksum, zodat later na te gaan is wat er weg is.
+   */
+  verwijder(
+    vveId: bigint,
+    documentId: bigint,
+    doorPersoonId: bigint,
+  ): Promise<{ aantalVersies: number }>;
   /** AC3.6: de "VvE-map" als ZIP met alle zichtbare stukken. */
   leverZip(
     vveId: bigint,
@@ -450,6 +460,73 @@ export function maakDocumentenService(config: {
         const bytes = await readFile(join(opslagRoot, rij.opslagPad));
         return { bytes, origineleNaam: rij.origineleNaam, mimeType: rij.mimeType };
       });
+    },
+
+    async verwijder(vveId, documentId, doorPersoonId) {
+      const keten = await inTenantTransactie(db, vveId, async (tx) => {
+        const velden = {
+          id: document.id,
+          titel: document.titel,
+          origineleNaam: document.origineleNaam,
+          opslagPad: document.opslagPad,
+          checksum: document.checksumSha256,
+          eerdereVersieId: document.eerdereVersieId,
+        };
+        const [start] = await tx
+          .select(velden)
+          .from(document)
+          .where(and(eq(document.vveId, vveId), eq(document.id, documentId)))
+          .limit(1);
+        if (start === undefined) throw new NietGevondenFout('Document niet gevonden.');
+
+        // De hele versieketen: terug via eerdere_versie_id, vooruit via wie
+        // naar deze rij verwijst. Eén document = alle versies ervan.
+        const rijen = [start];
+        let ouder = start.eerdereVersieId;
+        while (ouder !== null) {
+          const [r] = await tx.select(velden).from(document).where(eq(document.id, ouder)).limit(1);
+          if (r === undefined) break;
+          rijen.push(r);
+          ouder = r.eerdereVersieId;
+        }
+        let nieuwer: bigint | null = start.id;
+        while (nieuwer !== null) {
+          const [r] = await tx
+            .select(velden)
+            .from(document)
+            .where(eq(document.eerdereVersieId, nieuwer))
+            .limit(1);
+          if (r !== undefined) rijen.unshift(r);
+          nieuwer = r?.id ?? null;
+        }
+        // Nieuwste eerst: die verwijst naar de oudere (FK).
+        rijen.sort((a, b) => (a.id > b.id ? -1 : 1));
+        for (const r of rijen) {
+          await tx.delete(document).where(eq(document.id, r.id));
+        }
+        return rijen;
+      });
+      // Pas na de commit van schijf: een mislukte transactie laat de bestanden staan.
+      for (const r of keten) {
+        await unlink(join(opslagRoot, r.opslagPad)).catch(() => undefined);
+      }
+      await audit.registreer({
+        vveId,
+        persoonId: doorPersoonId,
+        gebeurtenis: 'document.verwijderd',
+        categorie: 'app',
+        onderwerpTabel: 'document',
+        onderwerpId: documentId,
+        details: {
+          titel: keten[0]?.titel ?? '',
+          versies: keten.map((r) => ({
+            id: String(r.id),
+            naam: r.origineleNaam,
+            checksum: r.checksum.slice(0, 16),
+          })),
+        },
+      });
+      return { aantalVersies: keten.length };
     },
 
     async leverZip(vveId, zichtBepaler) {

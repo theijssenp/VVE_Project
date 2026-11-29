@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
+import { json, urlencoded } from 'express';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { AppModule } from './app.module.js';
 import { BigIntInterceptor } from './gemeenschappelijk/bigint.interceptor.js';
@@ -68,7 +70,13 @@ export const ALLE_CONTROLLERS = [
 export async function bootstrap(): Promise<void> {
   // Test #32 (spec §7.5): geen route zonder rechtdeclaratie, vóór er iets luistert.
   controleerRouteDeclaraties(ALLE_CONTROLLERS);
-  const app = await NestFactory.create(AppModule);
+  // Eigen bodyparsers: documenten komen als base64 in JSON binnen (AC3.1, tot
+  // 25 MB → ±34 MB base64). Alleen die route krijgt de ruime limiet; de rest
+  // houdt de standaard van 100 kB.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+  app.use('/api/documenten', json({ limit: '35mb' }));
+  app.use(json({ limit: '100kb' }));
+  app.use(urlencoded({ extended: true, limit: '100kb' }));
   // Alles onder /api, zodat Caddy (en de dev-proxy) client en API kunnen scheiden.
   app.setGlobalPrefix('api');
   // Het refresh-token komt als httpOnly-cookie binnen (§7.6).

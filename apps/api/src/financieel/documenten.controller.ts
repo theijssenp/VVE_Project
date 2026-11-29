@@ -20,6 +20,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Inject,
@@ -32,7 +33,7 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { DATABASE } from '../database/database.module.js';
@@ -243,6 +244,35 @@ export class DocumentenController {
         { bytes, origineleNaam: body.bestand.origineleNaam },
         persoonId,
       );
+    } catch (fout: unknown) {
+      return alsHttp(fout);
+    }
+  }
+
+  /**
+   * Document met alle versies verwijderen. Alleen de beheerder van de VvE: het
+   * is onomkeerbaar, en notulen of een akte horen niet per ongeluk te
+   * verdwijnen. Het auditlog legt vast wat er weg is.
+   */
+  @Delete(':id')
+  @VereistRecht('document.verwijderen')
+  async verwijder(@Req() verzoek: MetInlog, @Param('id') id: string): Promise<unknown> {
+    const { vveId, persoonId } = this.#eisTenant(verzoek);
+    const rollen = await this.#db
+      .select({ rol: rolToewijzing.rol })
+      .from(rolToewijzing)
+      .where(
+        and(
+          eq(rolToewijzing.vveId, vveId),
+          eq(rolToewijzing.persoonId, persoonId),
+          sql`(${rolToewijzing.eindDatum} IS NULL OR ${rolToewijzing.eindDatum} > current_date)`,
+        ),
+      );
+    if (!rollen.some((r) => (r.rol as string) === 'beheerder')) {
+      throw new ForbiddenException('Alleen de beheerder kan documenten verwijderen.');
+    }
+    try {
+      return await this.#service.verwijder(vveId, idUit(id, 'document-id'), persoonId);
     } catch (fout: unknown) {
       return alsHttp(fout);
     }

@@ -399,4 +399,74 @@ describe('Documenten (V05, AC3.1–3.7)', () => {
     const bestand = await service.leverBestand(s.vveId, id, bepaler(['secretaris']));
     expect(bestand.bytes.equals(PDF_BYTES)).toBe(true);
   });
+
+  it('verwijderen: hele versieketen weg uit database en van schijf, andere documenten blijven', async () => {
+    if (!db || !service || opslagMap === undefined) throw new Error('geen setup');
+    const s = await seed();
+    const blijft = await service.upload(
+      s.vveId,
+      {
+        bytes: PDF_BYTES,
+        origineleNaam: 'akte.pdf',
+        categorie: 'splitsingsakte',
+        titel: 'Akte',
+        zichtbaarheid: 'alle_leden',
+      },
+      s.beheerderId,
+    );
+    const v1 = await service.upload(
+      s.vveId,
+      {
+        bytes: PDF_BYTES,
+        origineleNaam: 'proef.pdf',
+        categorie: 'notulen',
+        titel: 'Proef',
+        zichtbaarheid: 'alle_leden',
+      },
+      s.beheerderId,
+    );
+    const v2 = await service.nieuweVersie(
+      s.vveId,
+      v1.id,
+      { bytes: PNG_BYTES, origineleNaam: 'proef-v2.png' },
+      s.beheerderId,
+    );
+    const paden = await db.db
+      .select({ pad: document.opslagPad })
+      .from(document)
+      .where(and(eq(document.vveId, s.vveId), eq(document.titel, 'Proef')));
+    expect(paden).toHaveLength(2);
+
+    // Verwijderen vanaf de oude versie neemt de nieuwe mee.
+    expect(await service.verwijder(s.vveId, v1.id, s.beheerderId)).toEqual({ aantalVersies: 2 });
+    const over = await db.db
+      .select({ id: document.id })
+      .from(document)
+      .where(eq(document.vveId, s.vveId));
+    expect(over.map((r) => r.id)).toEqual([blijft.id]);
+    for (const { pad } of paden) {
+      await expect(readFile(join(opslagMap, pad))).rejects.toThrow();
+    }
+    await expect(service.verwijder(s.vveId, v2.id, s.beheerderId)).rejects.toThrow(/niet gevonden/);
+  });
+
+  it('verwijderen is tenant-gebonden', async () => {
+    if (!db || !service) throw new Error('geen setup');
+    const een = await seed();
+    const twee = await seed();
+    const { id } = await service.upload(
+      twee.vveId,
+      {
+        bytes: PDF_BYTES,
+        origineleNaam: 'x.pdf',
+        categorie: 'overig',
+        titel: 'Van een ander',
+        zichtbaarheid: 'alle_leden',
+      },
+      twee.beheerderId,
+    );
+    await expect(service.verwijder(een.vveId, id, een.beheerderId)).rejects.toThrow(
+      /niet gevonden/,
+    );
+  });
 });
